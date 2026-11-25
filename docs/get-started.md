@@ -43,15 +43,15 @@ Choose either **MSCoreManager** (recommended) or **Manual UE4SS Installation** b
      ```
 2. **Install Elvenide's Elevator QoL**:
    - Download **$(System.Collections.Hashtable.ZipBase)-v<version>.zip** from [github.com/Elvenide/MainSequenceElevatorQoL/releases](https://github.com/Elvenide/MainSequenceElevatorQoL/releases).
-   - Open the zip, navigate into its `Mods\` folder, and copy the `MainSequenceElevatorQoL` folder into:
+   - Open the zip, navigate into its `Mods\` folder, and copy the `ElvenidesElevatorQoL` folder into:
      ```
-     Main Sequence\Windows\MainSequence\Binaries\Win64\ue4ss\Mods\MainSequenceElevatorQoL\
+     Main Sequence\Windows\MainSequence\Binaries\Win64\ue4ss\Mods\ElvenidesElevatorQoL\
      ```
-     *(You can safely leave `mscore.mod` inside `MainSequenceElevatorQoL\`—UE4SS ignores it.)*
-   - Ensure `MainSequenceElevatorQoL\enabled.txt` exists (an empty file is fine).
-   - Open `ue4ss\Mods\mods.txt` and add `MainSequenceElevatorQoL : 1` **above** `Keybinds : 1`:
+     *(You can safely leave `mscore.mod` inside `ElvenidesElevatorQoL\`—UE4SS ignores it.)*
+   - Ensure `ElvenidesElevatorQoL\enabled.txt` exists (an empty file is fine).
+   - Open `ue4ss\Mods\mods.txt` and add `ElvenidesElevatorQoL : 1` **above** `Keybinds : 1`:
      ```ini
-     MainSequenceElevatorQoL : 1
+     ElvenidesElevatorQoL : 1
 
      ; Built-in keybinds, do not move up!
      Keybinds : 1
@@ -61,5 +61,5 @@ Choose either **MSCoreManager** (recommended) or **Manual UE4SS Installation** b
 
 ## Uninstalling
 
-- Remove or rename `MainSequenceElevatorQoL\enabled.txt` (or delete the `MainSequenceElevatorQoL` folder and remove `MainSequenceElevatorQoL : 1` from `mods.txt`).
+- Remove or rename `ElvenidesElevatorQoL\enabled.txt` (or delete the `ElvenidesElevatorQoL` folder and remove `ElvenidesElevatorQoL : 1` from `mods.txt`).
 - Your saves remain completely intact with no missing-mod dependencies.
