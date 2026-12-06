@@ -37,7 +37,9 @@ local CachedElevActors = {} -- actorAddr -> AElevator
 local CachedObjToActor = {} -- elevObjAddr -> AElevator
 local CachedShaftGeo   = {} -- bottomElevAddr -> { StackCount, StopFrames, LocalPorts = { [colIdx] = localPort } }
 local CachedWorldPorts = {} -- list of { ShaftHex, ColIdx, StopIdx, PosKey, X, Y, Z, Nx, Ny, Nz, Ux, Uy, Uz, Rot, Item, ItemAddr }
-local IconPool         = {} -- dense array: idx -> { Actor, Comp, ItemWidget, LastItemAddr, LastPosKey, LastVis }
+local PoolByPosKey     = {} -- posKey -> { Actor, Comp, ItemWidget, LastItemAddr, LastPosKey, LastVis, PendingShow }
+local FreeIconPool     = {} -- idle actors available for newly visible PosKeys
+local NextPoolId       = 0
 local CachedWidgetCompCls = nil
 local LastElevatorScan = -10.0
 local LastPortRefresh  = -10.0
@@ -89,25 +91,30 @@ local function ExtractArray(tarr)
     return out, count
 end
 
+local function IsEntryValid(entry)
+    return entry ~= nil and Core.IsValidObj(entry.Actor) and Core.IsValidObj(entry.Comp) and Core.IsValidObj(entry.ItemWidget)
+end
+
 local function DestroyIconPool()
-    for i, entry in pairs(IconPool) do
+    for k, entry in pairs(PoolByPosKey) do
         if entry and Core.IsValidObj(entry.Actor) then
             pcall(function() entry.Actor:K2_DestroyActor() end)
         end
-        IconPool[i] = nil
+        PoolByPosKey[k] = nil
     end
-    IconPool = {}
+    for i = 1, #FreeIconPool do
+        local entry = FreeIconPool[i]
+        if entry and Core.IsValidObj(entry.Actor) then
+            pcall(function() entry.Actor:K2_DestroyActor() end)
+        end
+    end
+    PoolByPosKey = {}
+    FreeIconPool = {}
 end
 
-local function GetOrCreateIconActor(pc, idx)
-    local entry = IconPool[idx]
-    if entry and Core.IsValidObj(entry.Actor) and Core.IsValidObj(entry.Comp) and Core.IsValidObj(entry.ItemWidget) then
-        return entry
-    end
-    -- Destroy partially-invalid actor before replacing to prevent leaked actors
-    if entry and Core.IsValidObj(entry.Actor) then
-        pcall(function() entry.Actor:K2_DestroyActor() end)
-    end
+local function CreateIconActor(pc)
+    NextPoolId = NextPoolId + 1
+    local idx = NextPoolId
 
     if not Core.IsValidObj(CachedWidgetCompCls) then
         CachedWidgetCompCls = Core.FindOrLoadClass(PATHS.WidgetCompClass)
@@ -170,16 +177,42 @@ local function GetOrCreateIconActor(pc, idx)
         idx, tonumber(actor:GetAddress()) or 0, tonumber(comp:GetAddress()) or 0,
         tonumber(itemW:GetAddress()) or 0, ICON_WORLD_SCALE, ICON_PIXEL_SIZE)
 
-    entry = {
+    return {
         Actor = actor,
         Comp = comp,
         ItemWidget = itemW,
         LastItemAddr = nil,
         LastPosKey = nil,
         LastVis = false,
+        PendingShow = false,
     }
-    IconPool[idx] = entry
-    return entry
+end
+
+local function AcquireIconForPosKey(pc, posKey)
+    local entry = PoolByPosKey[posKey]
+    if IsEntryValid(entry) then
+        return entry, false
+    end
+    if entry and Core.IsValidObj(entry.Actor) then
+        pcall(function() entry.Actor:K2_DestroyActor() end)
+    end
+    PoolByPosKey[posKey] = nil
+
+    while #FreeIconPool > 0 do
+        local reused = table.remove(FreeIconPool)
+        if IsEntryValid(reused) then
+            PoolByPosKey[posKey] = reused
+            return reused, true
+        elseif reused and Core.IsValidObj(reused.Actor) then
+            pcall(function() reused.Actor:K2_DestroyActor() end)
+        end
+    end
+
+    local created = CreateIconActor(pc)
+    if created then
+        PoolByPosKey[posKey] = created
+    end
+    return created, true
 end
 
 local function GetElevatorObject(elevActor)
@@ -700,10 +733,15 @@ local function UpdateElevatorPortIcons()
     RefreshCachedWorldPorts()
 
     if #CachedWorldPorts == 0 then
-        for _, entry in pairs(IconPool) do
+        for k, entry in pairs(PoolByPosKey) do
             if entry and entry.LastVis ~= false and Core.IsValidObj(entry.Comp) then
                 pcall(function() entry.Comp:SetVisibility(false, false) end)
                 entry.LastVis = false
+            end
+            entry.PendingShow = false
+            PoolByPosKey[k] = nil
+            if IsEntryValid(entry) then
+                FreeIconPool[#FreeIconPool + 1] = entry
             end
         end
         return false
@@ -738,7 +776,9 @@ local function UpdateElevatorPortIcons()
         return true
     end
 
-    local count = 0
+    -- Pass 1: Determine which PosKeys are currently within view distance
+    local activePorts = {}
+    local activeKeySet = {}
     for _, wp in ipairs(CachedWorldPorts) do
         if Core.IsValidObj(wp.Item) then
             local dx = camLoc.X - wp.X
@@ -746,50 +786,90 @@ local function UpdateElevatorPortIcons()
             local dz = camLoc.Z - wp.Z
             local distSq = dx * dx + dy * dy + dz * dz
             if distSq <= MAX_VIEW_DIST_SQ then
-                count = count + 1
-                local entry = GetOrCreateIconActor(pc, count)
-                if entry then
-                    local okSet, errSet = pcall(function()
-                        if entry.LastItemAddr ~= wp.ItemAddr then
-                            entry.ItemWidget:SetItem(wp.Item)
-                            entry.LastItemAddr = wp.ItemAddr
-                        end
-                        if entry.LastPosKey ~= wp.PosKey then
-                            if not wp.Rot then
-                                -- Face the bright front (+X) side toward the outward wall normal
-                                wp.Rot = mathLib:MakeRotFromXZ(
-                                    { X = wp.Nx, Y = wp.Ny, Z = wp.Nz },
-                                    { X = wp.Ux, Y = wp.Uy, Z = wp.Uz }
-                                )
-                            end
-                            entry.Comp:K2_SetWorldLocationAndRotation(
-                                { X = wp.X, Y = wp.Y, Z = wp.Z },
-                                wp.Rot,
-                                false,
-                                {},
-                                true
-                            )
-                            entry.LastPosKey = wp.PosKey
-                        end
-                        if entry.LastVis ~= true then
-                            entry.Comp:SetVisibility(true, false)
-                            entry.LastVis = true
-                        end
-                    end)
-                    if not okSet then
-                        LogOnce("err:set:" .. tostring(count),
-                            "Step[Render] Apply error icon#%d: %s", count, tostring(errSet))
-                    end
-                end
+                activePorts[#activePorts + 1] = wp
+                activeKeySet[wp.PosKey] = true
             end
         end
     end
 
-    for i = count + 1, #IconPool do
-        local entry = IconPool[i]
-        if entry and entry.LastVis ~= false and Core.IsValidObj(entry.Comp) then
-            pcall(function() entry.Comp:SetVisibility(false, false) end)
-            entry.LastVis = false
+    -- Pass 2: Release any pooled actors whose PosKey is no longer active into FreeIconPool BEFORE acquiring
+    for k, entry in pairs(PoolByPosKey) do
+        if not activeKeySet[k] then
+            if entry and entry.LastVis ~= false and Core.IsValidObj(entry.Comp) then
+                pcall(function() entry.Comp:SetVisibility(false, false) end)
+                entry.LastVis = false
+            end
+            if entry then entry.PendingShow = false end
+            PoolByPosKey[k] = nil
+            if IsEntryValid(entry) then
+                FreeIconPool[#FreeIconPool + 1] = entry
+            elseif entry and Core.IsValidObj(entry.Actor) then
+                pcall(function() entry.Actor:K2_DestroyActor() end)
+            end
+        end
+    end
+
+    -- Pass 3: Bind each visible port stably to its own PosKey actor so shifting/emptying other ports
+    -- NEVER teleports an actor with a stale UWidgetComponent render target onto a different port!
+    for i = 1, #activePorts do
+        local wp = activePorts[i]
+        local entry, wasReassigned = AcquireIconForPosKey(pc, wp.PosKey)
+        if entry then
+            local okSet, errSet = pcall(function()
+                local itemChanged = (entry.LastItemAddr ~= wp.ItemAddr)
+                local posChanged = (entry.LastPosKey ~= wp.PosKey)
+                if itemChanged then
+                    entry.ItemWidget:SetItem(wp.Item)
+                    entry.LastItemAddr = wp.ItemAddr
+                    if entry.Comp.RequestRedraw then
+                        entry.Comp:RequestRedraw()
+                    end
+                end
+                if posChanged then
+                    if not wp.Rot then
+                        -- Face the bright front (+X) side toward the outward wall normal
+                        wp.Rot = mathLib:MakeRotFromXZ(
+                            { X = wp.Nx, Y = wp.Ny, Z = wp.Nz },
+                            { X = wp.Ux, Y = wp.Uy, Z = wp.Uz }
+                        )
+                    end
+                    entry.Comp:K2_SetWorldLocationAndRotation(
+                        { X = wp.X, Y = wp.Y, Z = wp.Z },
+                        wp.Rot,
+                        false,
+                        {},
+                        true
+                    )
+                    entry.LastPosKey = wp.PosKey
+                end
+                if wasReassigned and itemChanged then
+                    -- Keep recycled actor hidden for 1 frame while UWidgetComponent redraws its offscreen texture
+                    -- so the previous port's icon can NEVER flash for a split second at the new location!
+                    if entry.LastVis ~= false then
+                        entry.Comp:SetVisibility(false, false)
+                        entry.LastVis = false
+                    end
+                    entry.PendingShow = true
+                    local expectedKey = wp.PosKey
+                    local expectedItem = wp.ItemAddr
+                    ExecuteInGameThreadAfterFrames(2, function()
+                        if PoolByPosKey[expectedKey] == entry and entry.PendingShow
+                            and entry.LastItemAddr == expectedItem and IsEntryValid(entry)
+                        then
+                            entry.PendingShow = false
+                            pcall(function() entry.Comp:SetVisibility(true, false) end)
+                            entry.LastVis = true
+                        end
+                    end)
+                elseif not entry.PendingShow and entry.LastVis ~= true then
+                    entry.Comp:SetVisibility(true, false)
+                    entry.LastVis = true
+                end
+            end)
+            if not okSet then
+                LogOnce("err:set:" .. tostring(wp.PosKey),
+                    "Step[Render] Apply error port=%s: %s", tostring(wp.PosKey), tostring(errSet))
+            end
         end
     end
     return true
@@ -861,16 +941,24 @@ function Feature.OnMapLoad()
 end
 
 function Feature.PruneCaches()
-    -- Compact IconPool without nil holes so DestroyIconPool and indexed loops never leak actors
-    local compacted = {}
-    for _, entry in pairs(IconPool) do
-        if entry and Core.IsValidObj(entry.Actor) and Core.IsValidObj(entry.Comp) and Core.IsValidObj(entry.ItemWidget) then
-            compacted[#compacted + 1] = entry
+    for k, entry in pairs(PoolByPosKey) do
+        if not IsEntryValid(entry) then
+            if entry and Core.IsValidObj(entry.Actor) then
+                pcall(function() entry.Actor:K2_DestroyActor() end)
+            end
+            PoolByPosKey[k] = nil
+        end
+    end
+    local compactedFree = {}
+    for i = 1, #FreeIconPool do
+        local entry = FreeIconPool[i]
+        if IsEntryValid(entry) then
+            compactedFree[#compactedFree + 1] = entry
         elseif entry and Core.IsValidObj(entry.Actor) then
             pcall(function() entry.Actor:K2_DestroyActor() end)
         end
     end
-    IconPool = compacted
+    FreeIconPool = compactedFree
 
     for addr, actor in pairs(CachedElevActors) do
         if not Core.IsValidObj(actor) then CachedElevActors[addr] = nil end
