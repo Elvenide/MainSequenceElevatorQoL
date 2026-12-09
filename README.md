@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon.png" alt="Elvenide's Elevator QoL" width="128" height="128" />
+</p>
+
 # Elvenide's Elevator QoL
 
 **Elvenide's Elevator QoL** is an elevator quality-of-life mod for **Main Sequence** adding number-key floor hotkeys (1-9, 0 for Floor 10) and 3D world-space item icons on elevator ports, built with UE4SS Lua.
